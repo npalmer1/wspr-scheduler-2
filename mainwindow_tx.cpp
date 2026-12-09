@@ -34,6 +34,7 @@
 #include <QStatusBar>
 #include <QTimer>
 #include <cmath>
+#include <QThread>
 
 namespace {
 constexpr int kBackstopMs = 114000;   // PTT off by odd :54 whatever happens to the audio
@@ -273,7 +274,13 @@ void MainWindow::prepareSlot()
 
     const auto ant = TxPlan::antennaFor(m_antennas, s.antenna, ui->DefaultAntcomboBox->currentText());
     if (ant) {
-        const auto r = TxPlan::selectAntenna(*ant, m_sw, kHardwareTimeoutMs);
+        auto r = TxPlan::selectAntenna(*ant, m_sw, kHardwareTimeoutMs);
+        if (!r.ok && QDateTime::currentDateTimeUtc().time().second() <= 57) {
+            Rx::debugLog("TX: antenna switch failed, retrying: " + r.message);
+            QThread::msleep(200);
+            r = TxPlan::selectAntenna(*ant, m_sw, kHardwareTimeoutMs);
+        }
+        //const auto r = TxPlan::selectAntenna(*ant, m_sw, kHardwareTimeoutMs);
         if (r.ok) {
             m_txAntenna = ant->name;
             ui->TXRXAntlabel->setText(ant->name);
