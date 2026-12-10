@@ -181,6 +181,18 @@ private slots:
     void SwlistBox_MouseDoubleClick(QListWidgetItem *item);
     void trackBarGain_ValueChanged(int value);
     void EditRXbutton_Click();
+    void SaveRXAudiobutton_Click();
+    void CancelRXAudiobutton_Click();
+    // per-band RX audio level (RX & Sound tab, FreqlistBox2) - new, the C# list was never used
+    void fillRxLevelList();                // FreqlistBox2 from m_freqLevels, then applies the current band's level
+    int rxBandRow(double mhz) const;       // m_freqLevels row nearest mhz (within 10 kHz), -1 if none
+    int rxLevelFor(double mhz) const;      // that band's own RX level x100, 0 = use the main level
+    void setRxFrequency(const QString &mhz);   // m_rx->setFrequency + that band's RX level
+    void applyRxLevel();                   // m_gain = band level if it has one, else the main level
+    void showGainLabel();
+    void closeRxLevelEditor();
+    void showRxFreqLabel();                // the frequency the slider applies to, beside the slider
+    void skipDecodeAfterRetune();          // the recording in progress spans two bands: don't decode it
     void samecheckBox_CheckedChanged(bool checked);
     void wsprdbutton_Click();
     void SaveAudiobutton_Click();
@@ -473,7 +485,12 @@ private:
     QString m_audioInName;                 // C#: audioInName (wspr_configs.rxsettings)
     QString m_wsprdPath;                   // C#: wsprdfilepath
     float m_gain = 1.0f;                   // C#: gain = inLevel / 100
-    int m_inLevel = 100;                   // C#: inLevel (trackBarGain 1..500)
+    int m_inLevel = 100;                   // C#: inLevel (trackBarGain 1..500) - the main RX level
+    int m_bandInLevel = 0;                 // the current band's own RX level, 0 = none (use m_inLevel)
+    int m_rxEditRow = -1;                  // FreqlistBox2 row whose level the slider is setting, -1 = main
+    QString m_rxGroupTitle;                // RXAudiogroupBox title, restored after a band edit
+    bool m_rxPausedSked = false;           // the schedule was switched off for a band level edit
+    QLabel *m_rxFreqLabel = nullptr;       // "rxFreqlabel" if added in Designer, else made in setupReceiver
     int m_outLevel = 100;                  // C#: outLevel (TX audio level, used by transmit)
     QString m_audioOutName;                // C#: audioOutName
     InputLevelMonitor *m_levelMon = nullptr;   // C#: MonitorMic

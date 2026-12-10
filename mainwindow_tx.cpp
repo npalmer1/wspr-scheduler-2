@@ -143,8 +143,7 @@ void MainWindow::tuneTo(double mhz)
         return;
     }
     m_dialMHz = QString::number(mhz, 'f', 6);
-    if (m_rx)
-        m_rx->setFrequency(m_dialMHz);
+    setRxFrequency(m_dialMHz);
     showTxState(QDateTime::currentDateTimeUtc());
     txStatus(QString("Rig tuned to %1 MHz%2").arg(mhz, 0, 'f', 6)
                  .arg(TxPlan::isReceiveOnly(mhz) ? " (receive only on this band)" : ""));
@@ -331,8 +330,7 @@ void MainWindow::prepareSlot()
     // the receiver labels the next cycle with this frequency (the last cycle was recorded with the old one)
     m_txMHz = s.freq;
     m_dialMHz = QString::number(s.freq, 'f', 6);
-    if (m_rx)
-        m_rx->setFrequency(m_dialMHz);
+    setRxFrequency(m_dialMHz);
 
     if (!ok && m_slotActive) {
         m_slotActive = false;   // don't transmit on the wrong antenna / frequency
@@ -867,8 +865,7 @@ void MainWindow::selectManualFrequency(double mhz)
         return;
     m_manualMHz = mhz;
     m_dialMHz = QString::number(mhz, 'f', 6);
-    if (m_rx)
-        m_rx->setFrequency(m_dialMHz);
+    setRxFrequency(m_dialMHz);
     const QString f = QString::number(mhz, 'f', 4);
     for (QListWidget *l : {ui->FlistBox, ui->FlistBox2}) {   // C#: the two lists follow each other
         const QSignalBlocker b(l);

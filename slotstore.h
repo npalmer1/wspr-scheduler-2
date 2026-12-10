@@ -67,6 +67,8 @@ struct FrequencyLevel     // wspr.frequencies: TX audio level for one WSPR frequ
 {
     double mhz = 0.0;
     double level = 1.0;    // 0..1 (C# trackBar1 / 100)
+    int rxLevel = 0;       // RXAudioLevel x100 (1..500): the band's RX audio level;
+                           // 0 = none, use the main RX level (RX & Sound tab slider)
 };
 
 // The subset of wspr_configs.settings the Slots tab needs (C#: ReadConfig)
@@ -146,6 +148,8 @@ public:
     QVector<FrequencyLevel> loadFrequencies();                 // C#: ReadFrequencies
     bool saveFrequency(const FrequencyLevel &f);               // C#: SaveFrequency / UpdateFrequency
     bool deleteFrequency(double mhz);                          // C#: DeleteFrequency
+    QVector<FrequencyLevel> loadRxLevels();                    // new: RXAudioLevel for each frequency (mhz, rxLevel)
+    bool saveRxLevel(double mhz, int level);                   // new: 0 removes the band's own level
     std::optional<AppConfig> loadConfig();                     // wspr_configs.settings
     bool saveSlotDbName(int configId, const QString &name);    // wspr_configs.settings.SlotDB
     bool saveHamlibPath(int configId, const QString &path);    // wspr_configs.settings.HamlibPath

@@ -4,6 +4,7 @@
 #include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlRecord>
+#include <cmath>
 #include <functional>
 #include <QSqlQuery>
 #include <QSqlRecord>
@@ -566,7 +567,8 @@ QVector<FrequencyLevel> SlotStore::loadFrequencies()
 bool SlotStore::saveFrequency(const FrequencyLevel &f)
 {
     QSqlDatabase d = db("wspr");
-    // C# wrote Slot.Switch2 into RXAudioLevel by mistake; 1.0 (its UPDATE value) is used here
+    // a new frequency starts at RX level 1.0 (C# wrote Slot.Switch2 here by mistake); an existing
+    // one keeps its RX level - only the TX level is changed
     if (columnExists(d, "frequencies", "RXAudioLevel") && columnExists(d, "frequencies", "Region"))
         return exec(d, "INSERT INTO frequencies(Frequency,AudioLevel,RXAudioLevel,Region) VALUES(?,?,1.0,0) "
                        "ON DUPLICATE KEY UPDATE AudioLevel = VALUES(AudioLevel)",
@@ -574,6 +576,43 @@ bool SlotStore::saveFrequency(const FrequencyLevel &f)
     return exec(d, "INSERT INTO frequencies(Frequency,AudioLevel) VALUES(?,?) "
                    "ON DUPLICATE KEY UPDATE AudioLevel = VALUES(AudioLevel)",
                 {f.mhz, f.level});
+}
+
+// Per-band RX audio level: wspr.frequencies.RXAudioLevel, the gain for that band (1.0 = unchanged,
+// as the main RX level / 100). 0 means the band has no level of its own and uses the main level.
+QVector<FrequencyLevel> SlotStore::loadRxLevels()
+{
+    QVector<FrequencyLevel> out;
+    QSqlDatabase d = db("wspr");
+    if (!columnExists(d, "frequencies", "RXAudioLevel"))
+        return out;
+    QSqlQuery q(d);
+    if (!q.exec("SELECT Frequency, RXAudioLevel FROM frequencies")) {
+        setError(q.lastError().text());
+        return out;
+    }
+    while (q.next()) {
+        FrequencyLevel f;
+        f.mhz = q.value(0).toDouble();
+        f.rxLevel = qBound(0, int(std::lround(q.value(1).toDouble() * 100.0)), 500);
+        out << f;
+    }
+    return out;
+}
+
+bool SlotStore::saveRxLevel(double mhz, int level)
+{
+    QSqlDatabase d = db("wspr");
+    if (!addColumnIfMissing(d, "frequencies", "RXAudioLevel", "DOUBLE NOT NULL DEFAULT 1"))
+        return false;
+    const double gain = level > 0 ? qBound(1, level, 500) / 100.0 : 0.0;
+    if (columnExists(d, "frequencies", "Region"))
+        return exec(d, "INSERT INTO frequencies(Frequency,AudioLevel,RXAudioLevel,Region) VALUES(?,1.0,?,0) "
+                       "ON DUPLICATE KEY UPDATE RXAudioLevel = VALUES(RXAudioLevel)",
+                    {mhz, gain});
+    return exec(d, "INSERT INTO frequencies(Frequency,AudioLevel,RXAudioLevel) VALUES(?,1.0,?) "
+                   "ON DUPLICATE KEY UPDATE RXAudioLevel = VALUES(RXAudioLevel)",
+                {mhz, gain});
 }
 
 bool SlotStore::deleteFrequency(double mhz)

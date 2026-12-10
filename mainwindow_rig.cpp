@@ -302,8 +302,7 @@ void MainWindow::getRigF()
     if (m_noRigctld) {
         // C#: FlistBox2 selection, else the default frequency
         m_dialMHz = QString::number(m_manualMHz > 0.0 ? m_manualMHz : m_cfg.defaultF, 'f', 6);
-        if (m_rx)
-            m_rx->setFrequency(m_dialMHz);
+        setRxFrequency(m_dialMHz);
         return;
     }
     if (!m_rig) {
@@ -322,8 +321,7 @@ void MainWindow::getRigF()
         setRigLabels(true);
     // the dial is tuned m_rigCfg.ppm high to make up for the rig's reference: report what is received
     m_dialMHz = QString::number(actualFromDialHz(*hz, m_rigCfg.ppm) / 1e6, 'f', 6);
-    if (m_rx)
-        m_rx->setFrequency(m_dialMHz);
+    setRxFrequency(m_dialMHz);
 }
 
 // ---- tab buttons --------------------------------------------------------------------------

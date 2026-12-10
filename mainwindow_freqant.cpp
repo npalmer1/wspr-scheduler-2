@@ -77,6 +77,41 @@ double MainWindow::txLevelFor(double mhz) const
     return 1.0;
 }
 
+int MainWindow::rxBandRow(double mhz) const
+{
+    int best = -1;
+    for (int i = 0; i < m_freqLevels.size(); ++i) {
+        const double d = std::abs(m_freqLevels[i].mhz - mhz);
+        if (d < 0.01 && (best < 0 || d < std::abs(m_freqLevels[best].mhz - mhz)))
+            best = i;
+    }
+    return best;
+}
+
+int MainWindow::rxLevelFor(double mhz) const
+{
+    const int row = mhz > 0.0 ? rxBandRow(mhz) : -1;
+    return row >= 0 ? m_freqLevels[row].rxLevel : 0;
+}
+
+// RX & Sound tab: each frequency with its own RX level, or "-" when it uses the main level
+void MainWindow::fillRxLevelList()
+{
+    if (m_rxEditRow >= 0)
+        closeRxLevelEditor();   // the list is about to change under the edit (calls back here)
+    const QLabel *h = headingFor(ui->FreqlistBox2, "RX audio");
+    const int x = h ? columnX(ui->FreqlistBox2, h, false) : 80;
+    const int keep = ui->FreqlistBox2->currentRow();
+    ui->FreqlistBox2->clear();
+    for (const FrequencyLevel &f : std::as_const(m_freqLevels))
+        ui->FreqlistBox2->addItem(columns(ui->FreqlistBox2,
+                                          {freqText(f.mhz), f.rxLevel > 0 ? levelText(f.rxLevel / 100.0) : QString("-")}, {x}));
+    if (keep >= 0 && keep < ui->FreqlistBox2->count())
+        ui->FreqlistBox2->setCurrentRow(keep);
+    m_bandInLevel = rxLevelFor(m_dialMHz.toDouble());
+    applyRxLevel();
+}
+
 void MainWindow::setupFreqAnt()
 {
     fillAntennaList();
@@ -98,6 +133,10 @@ void MainWindow::setupFreqAnt()
         if (!found)
             list << db;   // a frequency the user added
     }
+    for (const FrequencyLevel &r : m_store.loadRxLevels())   // per-band RX levels (RX & Sound tab)
+        for (FrequencyLevel &f : list)
+            if (sameF(f.mhz, r.mhz))
+                f.rxLevel = r.rxLevel;
     std::sort(list.begin(), list.end(), [](const FrequencyLevel &a, const FrequencyLevel &b) { return a.mhz < b.mhz; });
     m_freqLevels = list;
     ui->FreqlistBox->clear();
@@ -156,6 +195,7 @@ void MainWindow::updateFrequencyboxes()
         for (int i = 0; i < ui->defaultFcomboBox->count(); ++i)
             if (sameF(ui->defaultFcomboBox->itemText(i).toDouble(), m_cfg.defaultF))
                 ui->defaultFcomboBox->setCurrentIndex(i);
+    fillRxLevelList();
 }
 
 // ---- frequencies --------------------------------------------------------------------------

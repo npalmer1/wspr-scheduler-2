@@ -101,7 +101,6 @@ MainWindow::MainWindow(QWidget *parent)
     ui->HwBaudcomboBox->hide();
     ui->HwPorttextBox->hide();
     ui->HwSerialgroupBox->hide();
-    ui->panel1->hide();
     ui->panel2->hide();
     ui->RiggroupBox->hide();
     ui->rigportlabel->hide();
@@ -235,6 +234,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->SwlistBox, &QListWidget::itemDoubleClicked, this, &MainWindow::SwlistBox_MouseDoubleClick);
     connect(ui->trackBarGain, &QSlider::valueChanged, this, &MainWindow::trackBarGain_ValueChanged);
     connect(ui->EditRXbutton, &QPushButton::clicked, this, &MainWindow::EditRXbutton_Click);
+    connect(ui->FreqlistBox2, &QListWidget::itemDoubleClicked, this, [this] { EditRXbutton_Click(); });
+    connect(ui->FreqlistBox2, &QListWidget::currentRowChanged, this, [this] { showRxFreqLabel(); });
+    connect(ui->SaveRXAudiobutton, &QPushButton::clicked, this, &MainWindow::SaveRXAudiobutton_Click);
+    connect(ui->CancelRXAudiobutton, &QPushButton::clicked, this, &MainWindow::CancelRXAudiobutton_Click);
     connect(ui->samecheckBox, &QCheckBox::toggled, this, &MainWindow::samecheckBox_CheckedChanged);
     connect(ui->wsprdbutton, &QPushButton::clicked, this, &MainWindow::wsprdbutton_Click);
     connect(ui->SaveAudiobutton, &QPushButton::clicked, this, &MainWindow::SaveAudiobutton_Click);
@@ -1057,12 +1060,6 @@ bool MainWindow::HwAntportstextBox_KeyPress(QKeyEvent *e)
 {
     // TODO: port from Form1.cs
     return false;
-}
-
-// C#: EditRXbutton.Click += EditRXbutton_Click
-void MainWindow::EditRXbutton_Click()
-{
-    // TODO: port from Form1.cs
 }
 
 // C#: UTClabel.Click += label78_Click
