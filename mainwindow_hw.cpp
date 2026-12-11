@@ -62,6 +62,7 @@ void MainWindow::setupHardware()
 // C#: ReadHardware. The list keeps its "0  No switch", "1  switch1"... rows; saved ones get their names.
 void MainWindow::loadHardwareList(const QString &table)
 {
+    m_switchPort.clear();   // switch set-up changed: don't assume any switch is on a known port
     QListWidget *list = hwList(table);
     QVector<HardwareInfo> &items = hwItems(table);
     items.clear();

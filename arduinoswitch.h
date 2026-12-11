@@ -14,6 +14,11 @@
 // Note: the sketch in Arduino.cs reads only one digit of the pin number, so pins 10-13 select pins 1
 // (see tools/arduino_switch_fixed.ino for a corrected sketch).
 #include <QString>
+#include <QStringList>
+#include <QVector>
+#include <functional>
+
+class QObject;
 
 namespace ArduinoSwitch {
 
@@ -31,5 +36,23 @@ Result setFilter(const QString &ip, int port, const QString &freq, int timeoutMs
 
 // One command on a fresh connection, reply up to the first newline (or the board closing the connection)
 Result exchange(const QString &ip, int port, const QString &command, int timeoutMs = 3000);
+
+// A board that answered "STATUS" (the AT-14 R4 sketch V8 and later): its lines "mac: ..." and
+// "hostname: ..." (V7 has no mac line)
+struct Board
+{
+    QString ip;
+    QString mac;        // upper case, "AA:BB:CC:DD:EE:FF", or empty
+    QString hostname;
+};
+
+// Sends "STATUS" to each address (port, ~48 at a time, timeoutMs each) without blocking, then calls
+// done with every board that answered with a mac or hostname line. owner: the sockets' parent - the
+// search stops quietly if it is deleted.
+void findBoards(QObject *owner, const QStringList &ips, int port, int timeoutMs,
+                std::function<void(const QVector<Board> &)> done);
+
+// a.b.c.1 .. a.b.c.254 for the /24 network of ip (empty if ip isn't IPv4)
+QStringList subnet24(const QString &ip);
 
 } // namespace ArduinoSwitch

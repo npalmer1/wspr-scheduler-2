@@ -1,6 +1,10 @@
 #include "arduinoswitch.h"
 
 #include <QElapsedTimer>
+#include <QHostAddress>
+#include <QPointer>
+#include <QTimer>
+#include <memory>
 #include <QRegularExpression>
 #include <QTcpSocket>
 
@@ -82,6 +86,97 @@ Result setFilter(const QString &ip, int port, const QString &freq, int timeoutMs
         r.error = QString("Filter board did not accept \"filter:%1\"").arg(freq.trimmed());
     }
     return r;
+}
+
+// ---- finding a board that has moved to another address ------------------------------------
+
+namespace {
+
+struct Scan
+{
+    QStringList queue;
+    QVector<Board> found;
+    int running = 0;
+    int port = 5000;
+    int timeoutMs = 1500;
+    QPointer<QObject> owner;
+    std::function<void(const QVector<Board> &)> done;
+};
+
+void startNext(const std::shared_ptr<Scan> &s);
+
+void probeOne(const std::shared_ptr<Scan> &s, const QString &ip)
+{
+    auto *sock = new QTcpSocket(s->owner);
+    auto buf = std::make_shared<QByteArray>();
+    auto over = std::make_shared<bool>(false);
+    auto finish = [s, sock, buf, over, ip]() {
+        if (*over)
+            return;
+        *over = true;
+        buf->append(sock->readAll());
+        Board b;
+        b.ip = ip;
+        for (const QByteArray &raw : buf->split('\n')) {
+            const QString l = QString::fromUtf8(raw).trimmed();
+            if (l.startsWith("mac:", Qt::CaseInsensitive))
+                b.mac = l.mid(4).trimmed().toUpper();
+            else if (l.startsWith("hostname:", Qt::CaseInsensitive))
+                b.hostname = l.mid(9).trimmed();
+        }
+        if (!b.mac.isEmpty() || !b.hostname.isEmpty())
+            s->found << b;
+        sock->abort();
+        sock->deleteLater();
+        --s->running;
+        startNext(s);
+    };
+    QObject::connect(sock, &QTcpSocket::connected, sock, [sock] { sock->write("STATUS\n"); });
+    QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, buf] { buf->append(sock->readAll()); });
+    QObject::connect(sock, &QTcpSocket::disconnected, sock, finish);
+    QObject::connect(sock, &QTcpSocket::errorOccurred, sock, [finish](QAbstractSocket::SocketError) { finish(); });
+    QTimer::singleShot(s->timeoutMs, sock, finish);
+    ++s->running;
+    sock->connectToHost(ip, quint16(s->port));
+}
+
+void startNext(const std::shared_ptr<Scan> &s)
+{
+    if (!s->owner)
+        return;
+    while (s->running < 48 && !s->queue.isEmpty())
+        probeOne(s, s->queue.takeFirst());
+    if (s->running == 0 && s->queue.isEmpty() && s->done) {
+        auto done = std::move(s->done);
+        s->done = nullptr;
+        done(s->found);
+    }
+}
+
+} // namespace
+
+void findBoards(QObject *owner, const QStringList &ips, int port, int timeoutMs,
+                std::function<void(const QVector<Board> &)> done)
+{
+    auto s = std::make_shared<Scan>();
+    s->queue = ips;
+    s->port = port;
+    s->timeoutMs = timeoutMs;
+    s->owner = owner;
+    s->done = std::move(done);
+    startNext(s);
+}
+
+QStringList subnet24(const QString &ip)
+{
+    QStringList out;
+    QHostAddress a;
+    if (!a.setAddress(ip.trimmed()) || a.protocol() != QAbstractSocket::IPv4Protocol)
+        return out;
+    const quint32 net = a.toIPv4Address() & 0xFFFFFF00u;
+    for (quint32 h = 1; h <= 254; ++h)
+        out << QHostAddress(net | h).toString();
+    return out;
 }
 
 } // namespace ArduinoSwitch

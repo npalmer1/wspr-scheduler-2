@@ -14,6 +14,7 @@
 //  - unticking "Enable TX" during a transmission stops it;
 //  - status goes to the status bar and the debug log instead of 1-second pop-ups.
 #include "mainwindow.h"
+#include "arduinoswitch.h"
 #include "rigctld.h"
 #include "ui_mainwindow.h"
 
@@ -102,6 +103,183 @@ void MainWindow::DefaultAntcomboBox_SelectedIndexChanged(int index)
         m_cfg.defaultAnt = ui->DefaultAntcomboBox->itemText(index);   // C#: defaultAnt = DefaultAntcomboBox.Text
 }
 
+// Sets the antenna's switch port(s), as TxPlan::selectAntenna, remembering the port each switch is
+// on. A switch that doesn't answer is accepted when it was already set to that port (by the last
+// slot): the command would change nothing, so the slot isn't lost. A failed command to a different
+// port leaves the switch in an unknown state, and the slot is cancelled as before.
+// retry: try a switch once more if there is time before the even minute (prepareSlot at odd :55).
+TxPlan::Result MainWindow::selectAntennaTracked(const AntennaInfo &ant, bool retry)
+{
+    QStringList parts;
+    const std::pair<int, int> wanted[] = {{ant.sw, ant.swPort}, {ant.sw2, ant.swPort2}};
+    for (const auto &[sw, port] : wanted) {
+        if (sw <= 0)
+            continue;
+        auto r = TxPlan::setSwitch(m_sw, sw, port, kHardwareTimeoutMs);
+        if (!r.ok && retry && QDateTime::currentDateTimeUtc().time().second() <= 57) {
+            Rx::debugLog("TX: antenna switch failed, retrying: " + r.message);
+            QThread::msleep(200);
+            r = TxPlan::setSwitch(m_sw, sw, port, kHardwareTimeoutMs);
+        }
+        if (r.ok) {
+            m_switchPort[sw] = port;
+            switchAnswered(sw);
+            if (!r.message.isEmpty())
+                parts << r.message;
+            continue;
+        }
+        switchLost(sw);
+        if (m_switchPort.value(sw, -1) == port) {
+            Rx::debugLog("TX: " + r.message + " - but switch " + QString::number(sw) + " is already on port "
+                         + QString::number(port + 1) + " from the last slot, so carrying on");
+            parts << QString("Switch %1 port %2 (already set - switch not answering)").arg(sw).arg(port + 1);
+            continue;
+        }
+        m_switchPort.remove(sw);
+        return r;
+    }
+    return {true, ant.name + (parts.isEmpty() ? QString(" (no switch)") : ": " + parts.join(" + "))};
+}
+
+// ---- a WiFi switch that has stopped answering -----------------------------------------------
+
+static QString macKey(int sw) { return QString("switchMac/%1").arg(sw); }
+
+void MainWindow::switchAnswered(int sw)
+{
+    if (m_swLostSince.remove(sw)) {
+        Rx::debugLog(QString("TX: switch %1 answering again").arg(sw));
+        m_swNote.remove(sw);
+        showSwitchWarning();
+    }
+    if (QSettings().value(macKey(sw)).toString().isEmpty())
+        learnSwitchMac(sw);
+}
+
+void MainWindow::switchLost(int sw)
+{
+    if (!m_swLostSince.contains(sw)) {
+        m_swLostSince[sw] = QDateTime::currentDateTimeUtc();
+        showSwitchWarning();
+    }
+    searchForSwitch(sw);
+}
+
+// Its MAC (from STATUS, sketch V8+) is what the search looks for; kept in the program's settings
+// so it is known after a restart. Asked a few seconds after a switch command, once the board has
+// finished blinking.
+void MainWindow::learnSwitchMac(int sw)
+{
+    if (sw <= 0 || sw >= m_sw.size() || m_swLearning.contains(sw)
+        || TxPlan::switchKind(m_sw[sw]) != TxPlan::SwitchKind::Arduino)
+        return;
+    m_swLearning.insert(sw);
+    QTimer::singleShot(4000, this, [this, sw] {
+        if (sw >= m_sw.size()) {
+            m_swLearning.remove(sw);
+            return;
+        }
+        const QString ip = m_sw[sw].ip.trimmed();
+        ArduinoSwitch::findBoards(this, {ip}, m_sw[sw].port.trimmed().toInt(), 4000,
+                                  [this, sw, ip](const QVector<ArduinoSwitch::Board> &found) {
+            if (!found.isEmpty() && !found[0].mac.isEmpty()) {
+                QSettings().setValue(macKey(sw), found[0].mac);
+                Rx::debugLog(QString("TX: switch %1 at %2 has MAC %3").arg(sw).arg(ip, found[0].mac));
+                m_swLearning.remove(sw);   // learnt: not asked again
+            }
+            // no MAC line (sketch before V8): stays in m_swLearning, so it isn't asked every slot
+        });
+    });
+}
+
+void MainWindow::searchForSwitch(int sw)
+{
+    if (sw <= 0 || sw >= m_sw.size() || m_swSearching
+        || TxPlan::switchKind(m_sw[sw]) != TxPlan::SwitchKind::Arduino)
+        return;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    if (m_swLastSearch.contains(sw) && m_swLastSearch[sw].secsTo(now) < 600)
+        return;
+    const QString oldIp = m_sw[sw].ip.trimmed();
+    const QString mac = QSettings().value(macKey(sw)).toString();
+    if (mac.isEmpty()) {
+        // With several switches (or filter boards) on the network, any board could answer: only a
+        // switch whose MAC has been learnt (sketch V8+, once it has answered) is searched for
+        m_swNote[sw] = "MAC not known yet, so not searched for - check its IP";
+        showSwitchWarning();
+        return;
+    }
+    QStringList ips = ArduinoSwitch::subnet24(oldIp);
+    // not this switch's own address, nor any address another switch or filter board is set to
+    for (const QVector<HardwareInfo> *list : {&m_sw, &m_fil})
+        for (const HardwareInfo &h : *list)
+            ips.removeAll(h.ip.trimmed());
+    if (ips.isEmpty())
+        return;
+    m_swLastSearch[sw] = now;
+    m_swSearching = true;
+    m_swNote[sw] = "searching the network for it";
+    showSwitchWarning();
+    Rx::debugLog(QString("TX: switch %1 not answering at %2 - searching %3.x port %4 for MAC %5")
+                     .arg(sw).arg(oldIp, oldIp.section('.', 0, 2), m_sw[sw].port.trimmed(), mac));
+
+    ArduinoSwitch::findBoards(this, ips, m_sw[sw].port.trimmed().toInt(), 1500,
+                              [this, sw, oldIp, mac](const QVector<ArduinoSwitch::Board> &found) {
+        m_swSearching = false;
+        if (sw >= m_sw.size() || m_sw[sw].ip.trimmed() != oldIp)
+            return;   // set-up changed meanwhile
+        QVector<ArduinoSwitch::Board> match;
+        QStringList seen;
+        for (const ArduinoSwitch::Board &b : found) {
+            seen << b.ip + (b.mac.isEmpty() ? QString() : " " + b.mac);
+            if (b.mac == mac)
+                match << b;
+        }
+        if (match.size() != 1) {
+            m_swNote[sw] = match.isEmpty() ? "not found on the network" : "its MAC answered at several addresses - check its IP";
+            Rx::debugLog(QString("TX: switch %1 search: %2%3").arg(sw).arg(m_swNote[sw],
+                         seen.isEmpty() ? QString() : " (answered: " + seen.join(", ") + ")"));
+            showSwitchWarning();
+            return;
+        }
+        HardwareInfo h = m_sw[sw];
+        h.ip = match[0].ip;
+        m_sw[sw].ip = h.ip;   // used from the next slot even if the save fails
+        if (!match[0].mac.isEmpty())
+            QSettings().setValue(macKey(sw), match[0].mac);
+        const bool saved = m_store.saveHardware("switches", h);
+        m_swNote[sw] = "found at " + h.ip + " (was " + oldIp + ")"
+                       + (saved ? QString(" - address updated") : " - address NOT saved: " + m_store.lastError());
+        Rx::debugLog(QString("TX: switch %1 %2").arg(sw).arg(m_swNote[sw]));
+        showSwitchWarning();
+    });
+}
+
+// Red text on the right of the status bar while any switch isn't answering
+void MainWindow::showSwitchWarning()
+{
+    if (!m_swWarnLabel) {
+        m_swWarnLabel = new QLabel(this);
+        m_swWarnLabel->setStyleSheet("QLabel { color: #c00000; font-weight: bold; }");
+        statusBar()->addPermanentWidget(m_swWarnLabel);
+    }
+    QStringList parts;
+    for (auto it = m_swLostSince.cbegin(); it != m_swLostSince.cend(); ++it) {
+        const int sw = it.key();
+        const QString name = sw < m_sw.size() ? m_sw[sw].name : QString();
+        QString t = QString("Antenna switch %1%2 not answering since %3 UTC")
+                        .arg(sw).arg(name.isEmpty() ? QString() : " (" + name + ")", it.value().toString("HH:mm"));
+        if (m_swNote.contains(sw))
+            t += " - " + m_swNote[sw];
+        parts << t;
+    }
+    m_swWarnLabel->setText(parts.join("; "));
+    m_swWarnLabel->setToolTip(parts.isEmpty() ? QString()
+                                              : "Slots needing a different antenna are cancelled until the switch answers.\n"
+                                                "Slots on the antenna it is already set to still transmit.");
+    m_swWarnLabel->setVisible(!parts.isEmpty());
+}
+
 void MainWindow::switchToAntenna(const QString &name)
 {
     if (name.isEmpty())
@@ -113,7 +291,7 @@ void MainWindow::switchToAntenna(const QString &name)
     const auto ant = TxPlan::antennaFor(m_antennas, name, name);
     if (!ant)
         return;
-    const auto r = TxPlan::selectAntenna(*ant, m_sw, kHardwareTimeoutMs);
+    const auto r = selectAntennaTracked(*ant, false);
     if (!r.ok) {
         txStatus("Antenna switch error: " + r.message, true);
         return;
@@ -149,11 +327,11 @@ void MainWindow::tuneTo(double mhz)
                  .arg(TxPlan::isReceiveOnly(mhz) ? " (receive only on this band)" : ""));
 }
 
-void MainWindow::txStatus(const QString &text, bool error)
+void MainWindow::txStatus(const QString &text, bool error, bool popup)
 {
     statusBar()->showMessage(QDateTime::currentDateTimeUtc().toString("HH:mm:ss ") + text, error ? 0 : 60000);
     Rx::debugLog("TX: " + text);
-    if (error)
+    if (error && popup)
         Msg::timed(this, text, "Transmit", 4000);
 }
 
@@ -272,14 +450,10 @@ void MainWindow::prepareSlot()
     bool ok = true;
 
     const auto ant = TxPlan::antennaFor(m_antennas, s.antenna, ui->DefaultAntcomboBox->currentText());
+    const bool swWasLost = !m_swLostSince.isEmpty();   // already warned: no pop-ups every slot
+    bool swFailed = false;
     if (ant) {
-        auto r = TxPlan::selectAntenna(*ant, m_sw, kHardwareTimeoutMs);
-        if (!r.ok && QDateTime::currentDateTimeUtc().time().second() <= 57) {
-            Rx::debugLog("TX: antenna switch failed, retrying: " + r.message);
-            QThread::msleep(200);
-            r = TxPlan::selectAntenna(*ant, m_sw, kHardwareTimeoutMs);
-        }
-        //const auto r = TxPlan::selectAntenna(*ant, m_sw, kHardwareTimeoutMs);
+        const auto r = selectAntennaTracked(*ant, true);
         if (r.ok) {
             m_txAntenna = ant->name;
             ui->TXRXAntlabel->setText(ant->name);
@@ -287,7 +461,8 @@ void MainWindow::prepareSlot()
             done << r.message;
         } else {
             ok = false;
-            txStatus("Antenna switch error: " + r.message, true);
+            swFailed = true;
+            txStatus("Antenna switch error: " + r.message, true, !swWasLost);
         }
     } else {
         m_txAntenna = s.antenna;
@@ -334,7 +509,7 @@ void MainWindow::prepareSlot()
 
     if (!ok && m_slotActive) {
         m_slotActive = false;   // don't transmit on the wrong antenna / frequency
-        txStatus("Transmission cancelled for this slot", true);
+        txStatus("Transmission cancelled for this slot", true, !(swFailed && swWasLost));
     }
     txStatus("Ready: " + done.join(", "));
 }

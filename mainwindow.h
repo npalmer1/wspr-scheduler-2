@@ -6,11 +6,13 @@
 #include <QTime>
 #include <QDateTime>
 #include <QHash>
+#include <QSet>
 #include <memory>
 #include <optional>
 
 #include "repeatplanner.h"
 #include "slotstore.h"
+#include "txplan.h"
 #include "remoteserver.h"
 #include "mysqlstarter.h"
 
@@ -432,7 +434,7 @@ private:
     RigCtl *txRig();                       // rigctld connection with the current settings
     void showTxState(const QDateTime &utc);   // countdown labels, TXrunbutton (C#: flashTX)
     QString countdownText(const QDateTime &utc);   // "TX in 95 seconds" / "TX time: 37" (C#: WSPRtimer + flashTX)
-    void txStatus(const QString &text, bool error = false);
+    void txStatus(const QString &text, bool error = false, bool popup = true);
     double txAlpha() const;
 public:
     void txTick(const QDateTime &utc);     // C#: slot part of daytimer_Action + WSPRtimer_Action (public for tests)
@@ -466,6 +468,22 @@ private:
 
     // switches, tuners, filters (index = list row; entry 0 is "No ...")
     QVector<HardwareInfo> m_sw, m_tu, m_fil;
+    QHash<int, int> m_switchPort;          // switch number -> port it was last set to (confirmed by its reply);
+                                           // removed when a command to change it fails (state unknown)
+    TxPlan::Result selectAntennaTracked(const AntennaInfo &ant, bool retry);
+    // A WiFi Arduino switch that stops answering: a warning that stays on the status bar until it
+    // answers again (rather than a pop-up every slot), and a search of its /24 network for it by MAC
+    QHash<int, QDateTime> m_swLostSince;   // switch -> when it stopped answering (UTC)
+    QHash<int, QString> m_swNote;          // switch -> searching / not found / found at ...
+    QHash<int, QDateTime> m_swLastSearch;  // switch -> last search (at most one every 10 min)
+    QSet<int> m_swLearning;                // switches being asked their MAC
+    bool m_swSearching = false;
+    QLabel *m_swWarnLabel = nullptr;
+    void switchAnswered(int sw);
+    void switchLost(int sw);
+    void searchForSwitch(int sw);
+    void learnSwitchMac(int sw);
+    void showSwitchWarning();
     QString m_hwTable;                     // table being edited in HwgroupBox
     int m_selectedFilter = 0;              // C#: selectedFilter
 
