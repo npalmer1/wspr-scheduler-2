@@ -179,4 +179,44 @@ QStringList subnet24(const QString &ip)
     return out;
 }
 
+void query(QObject *owner, const QString &ip, int port, const QString &command, int timeoutMs,
+           std::function<void(const Query &)> done)
+{
+    auto *sock = new QTcpSocket(owner);
+    auto q = std::make_shared<Query>();
+    auto over = std::make_shared<bool>(false);
+    auto timer = std::make_shared<QElapsedTimer>();
+    timer->start();
+    auto finish = [sock, q, over, done]() {
+        if (*over)
+            return;
+        *over = true;
+        q->reply += QString::fromUtf8(sock->readAll());
+        sock->abort();
+        sock->deleteLater();
+        done(*q);
+    };
+    QObject::connect(sock, &QTcpSocket::connected, sock, [sock, q, timer, command, finish] {
+        q->connected = true;
+        q->connectMs = int(timer->elapsed());
+        if (command.isEmpty())
+            finish();   // connection test only: nothing is sent
+        else
+            sock->write(command.toLatin1() + '\n');
+    });
+    QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, q] { q->reply += QString::fromUtf8(sock->readAll()); });
+    QObject::connect(sock, &QTcpSocket::disconnected, sock, finish);
+    QObject::connect(sock, &QTcpSocket::errorOccurred, sock, [sock, q, finish](QAbstractSocket::SocketError e) {
+        if (!q->connected && e != QAbstractSocket::RemoteHostClosedError)
+            q->error = sock->errorString();
+        finish();
+    });
+    QTimer::singleShot(timeoutMs, sock, [q, finish] {
+        if (!q->connected)
+            q->error = "no answer (timed out)";
+        finish();
+    });
+    sock->connectToHost(ip, quint16(port));
+}
+
 } // namespace ArduinoSwitch

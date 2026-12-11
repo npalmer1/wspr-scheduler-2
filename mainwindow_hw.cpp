@@ -15,9 +15,14 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 
+#include "arduinoswitch.h"
 #include "msg.h"
 
 #include <QIntValidator>
+#include <QMap>
+#include <QPushButton>
+#include <QSerialPort>
+#include <QSettings>
 #include <QListWidget>
 #include <QRegularExpressionValidator>
 #include <QSignalBlocker>
@@ -57,6 +62,163 @@ void MainWindow::setupHardware()
     ui->HwtextBox->setValidator(new QRegularExpressionValidator(QRegularExpression("[A-Za-z0-9 ]*"), this));   // C#: letters/digits
     ui->HwgroupBox->hide();
     hideHwBoxes();
+
+    // Test: a QPushButton named HwTestbutton in the editor is used if added in Designer, else one is
+    // put to the left of Save
+    m_hwTestButton = ui->HwgroupBox->findChild<QPushButton *>("HwTestbutton");
+    if (!m_hwTestButton) {
+        m_hwTestButton = new QPushButton("Test", ui->HwgroupBox);
+        m_hwTestButton->setObjectName("HwTestbutton");
+        m_hwTestButton->setFont(ui->HwSavebutton->font());
+        m_hwTestButton->setGeometry(ui->HwSavebutton->x() - 64, ui->HwSavebutton->y(), 48,
+                                    ui->HwSavebutton->height());
+    }
+    m_hwTestButton->setToolTip("Check the connection with the settings above (they needn't be saved yet).\n"
+                               "An Arduino board running the AT-14 sketch V8 also reports its WiFi signal.");
+    connect(m_hwTestButton, &QPushButton::clicked, this, &MainWindow::HwTestbutton_Click);
+    connect(ui->HwProtocolcomboBox, &QComboBox::currentIndexChanged, this, [this] { updateHwTestButton(); });
+    for (QListWidget *l : {ui->HwSwTypelistBox, ui->HwTuTypelistBox, ui->HwFiTypelistBox})
+        connect(l, &QListWidget::currentRowChanged, this, [this] { updateHwTestButton(); });
+}
+
+// ---- Test button --------------------------------------------------------------------------------
+
+bool MainWindow::hwIsArduino() const
+{
+    const QListWidget *types = m_hwTable == "switches" ? ui->HwSwTypelistBox
+                               : m_hwTable == "tuners" ? ui->HwTuTypelistBox : ui->HwFiTypelistBox;
+    const QListWidgetItem *it = types->currentItem();
+    return it && it->text().startsWith("Arduino", Qt::CaseInsensitive);
+}
+
+// Serial: the port is opened and closed. TCP: connects; an Arduino board is sent STATUS - nothing else
+// (in particular never SCAN, which takes the board off WiFi). UDP: no test.
+void MainWindow::updateHwTestButton()
+{
+    if (!m_hwTestButton || m_hwTestButton->text() != "Test")
+        return;   // a test is running
+    const int proto = ui->HwProtocolcomboBox->currentIndex();
+    m_hwTestButton->setEnabled(proto == 0 || proto == 1);
+}
+
+void MainWindow::HwTestbutton_Click()
+{
+    const int proto = ui->HwProtocolcomboBox->currentIndex();
+    const QString title = ui->HwgroupBox->title() + " test";
+    if (proto == 0) {
+        const QString port = ui->HwPortcomboBox->currentText().trimmed();
+        if (port.isEmpty()) {
+            Msg::ok(this, "No COM port chosen", title);
+            return;
+        }
+        QSerialPort p;
+        p.setPortName(port);
+        p.setBaudRate(ui->HwBaudcomboBox->currentText().toInt() > 0 ? ui->HwBaudcomboBox->currentText().toInt() : 9600);
+        if (p.open(QIODevice::ReadWrite)) {
+            p.close();
+            Msg::ok(this, port + " opened OK.\n\n(Only the port is checked: nothing is sent to the device.)", title);
+        } else {
+            Msg::ok(this, "Cannot open " + port + ": " + p.errorString()
+                              + "\n\nCheck the cable, and that no other program has the port open.", title);
+        }
+        return;
+    }
+    if (proto != 1) {
+        Msg::ok(this, "The test works for TCP and serial connections.", title);
+        return;
+    }
+    const QString ip = ui->HwIPtextBox->text().trimmed();
+    bool okPort = false;
+    const int port = ui->HwPorttextBox->text().trimmed().toInt(&okPort);
+    if (!checkIP(ip)) {
+        Msg::ok(this, "The IP address isn't valid", title);
+        return;
+    }
+    if (!okPort || port < 1 || port > 65535) {
+        Msg::ok(this, "The port should be a number, 1-65535", title);
+        return;
+    }
+    const bool arduino = hwIsArduino();
+    const QString table = m_hwTable;
+    const int row = hwList(table)->currentRow();
+    m_hwTestButton->setEnabled(false);
+    m_hwTestButton->setText("Testing");
+    // a non-Arduino device is only connected to: STATUS goes to the Arduino sketches alone
+    ArduinoSwitch::query(this, ip, port, arduino ? "STATUS" : QString(), arduino ? 4000 : 3000,
+                         [this, ip, port, arduino, table, row, title](const ArduinoSwitch::Query &q) {
+        m_hwTestButton->setText("Test");
+        updateHwTestButton();
+        Msg::ok(this, hwTestReport(ip, port, q, arduino, table, row), title);
+    });
+}
+
+QString MainWindow::hwTestReport(const QString &ip, int port, const ArduinoSwitch::Query &q, bool arduino,
+                                 const QString &table, int row)
+{
+    if (!q.connected)
+        return QString("Can't connect to %1:%2 - %3.\n\n"
+                       "Check the IP address and port, that the board is powered and on the WiFi, and the "
+                       "address the router has given it (its DHCP list).").arg(ip).arg(port).arg(q.error);
+    QString t = QString("Connected to %1:%2 in %3 ms.\n").arg(ip).arg(port).arg(q.connectMs);
+    if (!arduino)
+        return t + "\n(Only the connection is tested for this type.)";
+
+    QMap<QString, QString> v;   // "signal" -> "-66dBm" ...
+    QString first;
+    for (const QString &raw : q.reply.split('\n')) {
+        const QString l = raw.trimmed();
+        if (l.isEmpty())
+            continue;
+        if (first.isEmpty())
+            first = l;
+        const int c = l.indexOf(':');
+        if (c > 0)
+            v.insert(l.left(c).trimmed().toLower(), l.mid(c + 1).trimmed());
+    }
+    if (!v.contains("signal") && !v.contains("mac")) {
+        t += first.isEmpty() ? "\nIt didn't answer the status request."
+                             : QString("\nThis board's sketch doesn't report its status (it answered \"%1\").").arg(first);
+        return t + "\nThe AT-14 R4 sketch V8 reports its WiFi signal, uptime and MAC address.";
+    }
+
+    if (v.contains("signal")) {
+        const int dbm = QString(v["signal"]).remove(QRegularExpression("[^0-9-]")).toInt();
+        QString grade;
+        if (dbm >= -65)
+            grade = "good";
+        else if (dbm >= -75)
+            grade = "marginal - it may drop out now and then. Move the board (keep the antenna end, by the "
+                    "USB socket, clear of metal) or bring the access point closer: -65 dBm or better is good";
+        else
+            grade = "poor - expect missed switching. Move the board or the access point, or add an access "
+                    "point nearby: -65 dBm or better is good";
+        t += QString("\nWiFi signal: %1 dBm - %2\n").arg(dbm).arg(grade);
+    }
+    auto line = [&](const QString &key, const QString &label, const QString &suffix = QString()) {
+        if (v.contains(key))
+            t += "\n" + label + ": " + v[key] + suffix;
+    };
+    line("ssid", "Network");
+    if (v.contains("uptime")) {
+        const qint64 s = QString(v["uptime"]).remove(QRegularExpression("[^0-9]")).toLongLong();
+        t += "\nRunning for: " + (s >= 86400 ? QString("%1 d %2 h").arg(s / 86400).arg(s % 86400 / 3600)
+                                  : s >= 3600 ? QString("%1 h %2 min").arg(s / 3600).arg(s % 3600 / 60)
+                                  : s >= 60   ? QString("%1 min").arg(s / 60)
+                                              : QString("%1 s").arg(s));
+    }
+    line("boots", "Times started");
+    line("wifi drops", "WiFi drop-outs", " (since it started)");
+    line("tcp commands", "Commands", " (since it started)");
+    if (v.contains("port pin"))
+        t += "\nPort pin selected: " + (v["port pin"] == "-1" ? QString("none") : v["port pin"]);
+    line("mac", "MAC address");
+    line("wifi fw", "WiFi module firmware");
+
+    if (v.contains("mac") && table == "switches" && row > 0) {
+        QSettings().setValue(ArduinoSwitch::macSettingsKey(row), v["mac"].toUpper());
+        t += "\n\nMAC address noted: if this switch's IP address changes, WSPR Scheduler 2 can find it.";
+    }
+    return t;
 }
 
 // C#: ReadHardware. The list keeps its "0  No switch", "1  switch1"... rows; saved ones get their names.
@@ -176,6 +338,7 @@ void MainWindow::editHW(const QString &table)
         }
     }
     ui->HwgroupBox->show();
+    updateHwTestButton();
     ui->HwtextBox->setFocus();
 }
 

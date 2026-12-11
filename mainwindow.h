@@ -34,6 +34,7 @@ class WsprAudioOut;
 class QDoubleSpinBox;
 class QFrame;
 class QCalendarWidget;
+namespace ArduinoSwitch { struct Query; }
 class QLabel;
 class QPushButton;
 class QLineEdit;
@@ -484,6 +485,13 @@ private:
     void searchForSwitch(int sw);
     void learnSwitchMac(int sw);
     void showSwitchWarning();
+    // Test button in the switch/tuner/filter editor (Switches&Tuners tab)
+    QPushButton *m_hwTestButton = nullptr;   // "HwTestbutton" if added in Designer, else made in setupHardware
+    bool hwIsArduino() const;                // the type picked in the editor is an Arduino board
+    void updateHwTestButton();
+    void HwTestbutton_Click();
+    QString hwTestReport(const QString &ip, int port, const ArduinoSwitch::Query &q, bool arduino,
+                         const QString &table, int row);
     QString m_hwTable;                     // table being edited in HwgroupBox
     int m_selectedFilter = 0;              // C#: selectedFilter
 

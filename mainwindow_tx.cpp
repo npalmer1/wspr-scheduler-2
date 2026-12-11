@@ -104,7 +104,7 @@ void MainWindow::DefaultAntcomboBox_SelectedIndexChanged(int index)
 }
 
 // QSettings key for the MAC of WiFi switch sw (learnt from STATUS, sketch V8+)
-static QString macKey(int sw) { return QString("switchMac/%1").arg(sw); }
+static QString macKey(int sw) { return ArduinoSwitch::macSettingsKey(sw); }
 
 // Sets the antenna's switch port(s), as TxPlan::selectAntenna, remembering the port each switch is
 // on. A switch that doesn't answer is accepted when it was already set to that port (by the last

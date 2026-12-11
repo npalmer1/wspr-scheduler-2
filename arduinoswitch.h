@@ -55,4 +55,19 @@ void findBoards(QObject *owner, const QStringList &ips, int port, int timeoutMs,
 // a.b.c.1 .. a.b.c.254 for the /24 network of ip (empty if ip isn't IPv4)
 QStringList subnet24(const QString &ip);
 
+// One command, without blocking: done gets whether it connected, how long that took, and everything
+// the board sent back before it closed the connection (or timeoutMs ran out). For the Test button.
+struct Query
+{
+    bool connected = false;
+    int connectMs = 0;
+    QString reply;     // all lines, as received
+    QString error;     // why it couldn't connect, if it couldn't
+};
+void query(QObject *owner, const QString &ip, int port, const QString &command, int timeoutMs,
+           std::function<void(const Query &)> done);
+
+// QSettings key for the MAC of WiFi switch sw (learnt from STATUS, sketch V8+)
+inline QString macSettingsKey(int sw) { return QString("switchMac/%1").arg(sw); }
+
 } // namespace ArduinoSwitch
