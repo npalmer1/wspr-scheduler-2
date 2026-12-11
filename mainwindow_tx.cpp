@@ -103,6 +103,9 @@ void MainWindow::DefaultAntcomboBox_SelectedIndexChanged(int index)
         m_cfg.defaultAnt = ui->DefaultAntcomboBox->itemText(index);   // C#: defaultAnt = DefaultAntcomboBox.Text
 }
 
+// QSettings key for the MAC of WiFi switch sw (learnt from STATUS, sketch V8+)
+static QString macKey(int sw) { return QString("switchMac/%1").arg(sw); }
+
 // Sets the antenna's switch port(s), as TxPlan::selectAntenna, remembering the port each switch is
 // on. A switch that doesn't answer is accepted when it was already set to that port (by the last
 // slot): the command would change nothing, so the slot isn't lost. A failed command to a different
@@ -129,7 +132,12 @@ TxPlan::Result MainWindow::selectAntennaTracked(const AntennaInfo &ant, bool ret
             continue;
         }
         switchLost(sw);
-        if (m_switchPort.value(sw, -1) == port) {
+        // Only for a switch known to run the V8+ sketch (its MAC has been learnt), which puts its
+        // port back after a reset: an older sketch starts with no port selected, so after a reset
+        // (e.g. the PC powering it restarted) "already set" could mean transmitting into no antenna
+        const bool restoresPort = TxPlan::switchKind(m_sw[sw]) == TxPlan::SwitchKind::Arduino
+                                  && !QSettings().value(macKey(sw)).toString().isEmpty();
+        if (restoresPort && m_switchPort.value(sw, -1) == port) {
             Rx::debugLog("TX: " + r.message + " - but switch " + QString::number(sw) + " is already on port "
                          + QString::number(port + 1) + " from the last slot, so carrying on");
             parts << QString("Switch %1 port %2 (already set - switch not answering)").arg(sw).arg(port + 1);
@@ -142,8 +150,6 @@ TxPlan::Result MainWindow::selectAntennaTracked(const AntennaInfo &ant, bool ret
 }
 
 // ---- a WiFi switch that has stopped answering -----------------------------------------------
-
-static QString macKey(int sw) { return QString("switchMac/%1").arg(sw); }
 
 void MainWindow::switchAnswered(int sw)
 {
