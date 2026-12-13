@@ -297,7 +297,7 @@ void MainWindow::trackBarGain_ValueChanged(int value)
 // The slider is normally the main RX level, used on every band without a level of its own.
 // Edit (or double-click) on the frequency list sets a level for one band; Save stores it in
 // wspr.frequencies.RXAudioLevel. The level follows the receiver's frequency: it changes when a slot
-// retunes the rig (odd :55, between recordings) and whenever the dial frequency is read.
+// retunes the rig (odd :54, between recordings) and whenever the dial frequency is read.
 
 void MainWindow::setRxFrequency(const QString &mhz)
 {

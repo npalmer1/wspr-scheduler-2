@@ -6,7 +6,7 @@
 // Timeline of one 2-minute cycle (UTC, as C#):
 //   odd  :45      transmitting: block RX decodes until even :15   (C#: RXblocktimer)
 //   odd  :54-57   look up the slot for the next even minute          (C#: findSlot)
-//   odd  :55      (5 s before) switch antenna, filter, rig frequency (C#: WSPRtimer prep)
+//   odd  :54      (6 s before, after the look-up) switch antenna, filter, rig frequency (C#: WSPRtimer prep at :55)
 //   even :00-02   if the slot is active and TX is enabled: PTT on, audio from :01 (C#: StartTX)
 //   about odd :52 audio ends (110.6 s), PTT off                      (C#: wsprTXtimer)
 //
@@ -40,7 +40,7 @@ QDateTime slotKey(const QDateTime &cycleUtc, bool localTime);
 
 // What the once-a-second tick should do at this UTC time (each fires once per cycle; the caller keeps the flags)
 bool isLookupWindow(const QTime &utc);    // odd :54-57
-bool isPrepareWindow(const QTime &utc);   // odd :55-59 (5 s or less to go)
+bool isPrepareWindow(const QTime &utc);   // odd :54-59 (6 s or less to go; just after the look-up at :54)
 bool isFireWindow(const QTime &utc);      // even :00-02
 bool isBlockMoment(const QTime &utc);     // odd :45
 

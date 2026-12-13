@@ -4,7 +4,7 @@
 // setrigBoxes / sendOtherTXRigCommand, and the selectedRig parts of changeFreq and PTT.
 //
 // In use when "Do not use rigctld" is ticked (Rigctl rigs tab) and a rig is selected here:
-//   before each slot (odd :55) the TX command is sent, with  freq call grid pwr offset  filled in
+//   before each slot (odd :54) the TX command is sent, with  freq call grid pwr offset  filled in
 //   start of transmission: the "start TX" command (if any); end: the RX command (if any).
 //
 // Differences from the C# version:

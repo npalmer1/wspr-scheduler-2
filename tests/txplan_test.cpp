@@ -63,7 +63,7 @@ int main(int argc, char **argv)
     CHECK(slotKey(utc(10, 2, 0), false) == utc(10, 2, 0) && slotKey(utc(10, 2, 0), false).timeSpec() == Qt::UTC);
     CHECK(isLookupWindow(QTime(10, 1, 54)) && isLookupWindow(QTime(10, 1, 57)) && !isLookupWindow(QTime(10, 1, 58))
           && !isLookupWindow(QTime(10, 2, 54)));
-    CHECK(isPrepareWindow(QTime(10, 1, 55)) && isPrepareWindow(QTime(10, 1, 59)) && !isPrepareWindow(QTime(10, 1, 54)));
+    CHECK(isPrepareWindow(QTime(10, 1, 54)) && isPrepareWindow(QTime(10, 1, 59)) && !isPrepareWindow(QTime(10, 1, 53)));
     CHECK(isFireWindow(QTime(10, 2, 0)) && isFireWindow(QTime(10, 2, 2)) && !isFireWindow(QTime(10, 2, 3))
           && !isFireWindow(QTime(10, 1, 0)));
     CHECK(isBlockMoment(QTime(10, 3, 45)) && !isBlockMoment(QTime(10, 2, 45)));

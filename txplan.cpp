@@ -44,7 +44,7 @@ QDateTime slotKey(const QDateTime &cycleUtc, bool localTime)
 }
 
 bool isLookupWindow(const QTime &t) { return t.minute() % 2 == 1 && t.second() >= 54 && t.second() <= 57; }
-bool isPrepareWindow(const QTime &t) { return t.minute() % 2 == 1 && t.second() >= 55; }
+bool isPrepareWindow(const QTime &t) { return t.minute() % 2 == 1 && t.second() >= 54; }
 bool isFireWindow(const QTime &t) { return t.minute() % 2 == 0 && t.second() <= 2; }
 bool isBlockMoment(const QTime &t) { return t.minute() % 2 == 1 && t.second() == 45; }
 

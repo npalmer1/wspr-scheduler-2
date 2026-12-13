@@ -40,6 +40,9 @@
 namespace {
 constexpr int kBackstopMs = 114000;   // PTT off by odd :54 whatever happens to the audio
 constexpr int kHardwareTimeoutMs = 1500;
+// a WiFi switch gets longer: after a PC restart (ARP not cached, network still settling) connecting
+// can take 2-3 s, and at 1.5 s the slot was cancelled though the switch was there (Test waits 4 s)
+constexpr int kSwitchTimeoutMs = 3000;
 }
 
 bool MainWindow::isDryRun() const
@@ -110,7 +113,7 @@ static QString macKey(int sw) { return ArduinoSwitch::macSettingsKey(sw); }
 // on. A switch that doesn't answer is accepted when it was already set to that port (by the last
 // slot): the command would change nothing, so the slot isn't lost. A failed command to a different
 // port leaves the switch in an unknown state, and the slot is cancelled as before.
-// retry: try a switch once more if there is time before the even minute (prepareSlot at odd :55).
+// retry: try a switch once more if there is time before the even minute (prepareSlot at odd :54).
 TxPlan::Result MainWindow::selectAntennaTracked(const AntennaInfo &ant, bool retry)
 {
     QStringList parts;
@@ -118,11 +121,11 @@ TxPlan::Result MainWindow::selectAntennaTracked(const AntennaInfo &ant, bool ret
     for (const auto &[sw, port] : wanted) {
         if (sw <= 0)
             continue;
-        auto r = TxPlan::setSwitch(m_sw, sw, port, kHardwareTimeoutMs);
-        if (!r.ok && retry && QDateTime::currentDateTimeUtc().time().second() <= 57) {
+        auto r = TxPlan::setSwitch(m_sw, sw, port, kSwitchTimeoutMs);
+        if (!r.ok && retry && QDateTime::currentDateTimeUtc().time().second() <= 56) {   // a retry ends by :59-:00
             Rx::debugLog("TX: antenna switch failed, retrying: " + r.message);
             QThread::msleep(200);
-            r = TxPlan::setSwitch(m_sw, sw, port, kHardwareTimeoutMs);
+            r = TxPlan::setSwitch(m_sw, sw, port, kSwitchTimeoutMs);
         }
         if (r.ok) {
             m_switchPort[sw] = port;
@@ -369,7 +372,10 @@ void MainWindow::txTick(const QDateTime &utc)
         lookUpNextSlot(utc);
     }
 
-    if (m_txSlot && !m_prepDone && TxPlan::isPrepareWindow(t) && TxPlan::nextCycleStart(utc) == m_txCycleUtc) {
+    // odd :54, straight after the look-up above; never while the last slot is still transmitting (the
+    // backstop turns PTT off at :54) - the antenna isn't switched with RF on, it waits for the next second
+    if (m_txSlot && !m_prepDone && !m_transmitting && TxPlan::isPrepareWindow(t)
+        && TxPlan::nextCycleStart(utc) == m_txCycleUtc) {
         m_prepDone = true;
         prepareSlot();
     }
