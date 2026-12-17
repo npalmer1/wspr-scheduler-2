@@ -453,6 +453,7 @@ private:
     QHash<QString, SunTimes> m_sunCache;   // "MM-dd" -> local rise/set for m_sunLocator
     QString m_sunLocator;
     QDate m_selectedDate;
+    QDate m_lastRptEndDate;              // end date of the last repeating slot saved; new slots start from it
     bool m_dbOk = true;
     LoadErrorLabel *m_loadError = nullptr;   // C#: LoadError - "can't connect" at start-up
     MySqlStarter::Result m_mysqlStart{MySqlStarter::Outcome::AlreadyRunning, {}, {}};

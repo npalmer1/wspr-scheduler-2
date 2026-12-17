@@ -528,7 +528,10 @@ void MainWindow::fillEditorDefaults()
     ui->PowertextBox->setText(dBmToWatts(m_cfg.defaultdBm));
     ui->AntselcomboBox->setCurrentText(m_cfg.defaultAnt);
     applyAntenna(ui->AntselcomboBox->currentText());
-    ui->dateEnd->setDate(m_editDate);
+    // carry on from the last repeat end date (e.g. 31 Mar) so a run of slots doesn't need re-picking;
+    // fall back to the slot's own date if that is earlier than this slot
+    ui->dateEnd->setDate(m_lastRptEndDate.isValid() && m_lastRptEndDate >= m_editDate ? m_lastRptEndDate
+                                                                                       : m_editDate);
     ui->timeEnd->setTime(QTime(23, 0));
     ui->ActivecheckBox->setChecked(true);
     ui->repeatcheckBox->setChecked(false);
@@ -861,6 +864,8 @@ bool MainWindow::saveSlotSet(const QDate &date, const QTime &time, int slotNo, i
         setDbStatus(false);
         return false;
     }
+    if (r.repeating && !thisSlotOnly)
+        m_lastRptEndDate = r.endDate;   // memory only: offered as the end date for the next new slot this run
     return true;
 }
 
