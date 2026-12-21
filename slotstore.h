@@ -121,6 +121,9 @@ public:
     // One query per grid page (C# ran 30 queries, one connection each). nullopt = database error.
     std::optional<QMap<QTime, SlotRecord>> loadHour(const QDate &date, int hour);
     std::optional<SlotRecord> find(const QDate &date, const QTime &time);
+    // Slots from 'from' (inclusive) to 'to' (exclusive), in time order, at most maxRows (JSON API)
+    std::optional<QVector<SlotRecord>> loadRange(const QDate &fromDate, const QTime &fromTime, const QDate &toDate,
+                                                 const QTime &toTime, int maxRows);
 
     // Writing. upsertMany runs in one transaction (C# opened a connection per row).
     bool upsert(const SlotRecord &r);
@@ -128,6 +131,10 @@ public:
     bool deleteOne(const QDate &date, const QTime &time);
     bool deleteByParent(const QString &parent);
     bool deleteBetween(const QDate &from, const QDate &to);   // inclusive
+    // from (inclusive) to (exclusive); *deleted = rows removed (JSON API)
+    bool deleteRange(const QDate &fromDate, const QTime &fromTime, const QDate &toDate, const QTime &toTime,
+                     int *deleted = nullptr);
+    bool deleteByParent(const QString &parent, int *deleted);
     bool deleteBefore(const QDate &cutoff);
 
     // Other databases used by the Slots tab

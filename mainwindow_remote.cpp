@@ -40,6 +40,7 @@ void MainWindow::setupRemote()
     ui->remotePasswordTextBox->setToolTip("At least 8 characters");
     ui->remotePasscodeTextBox->setToolTip("At least 4 characters - can be numbers only");
     showcodecheckBox_CheckedChanged(ui->showcodecheckBox->isChecked());
+    setupApiKeyUi();
     connect(ui->remoteStatusButton, &QPushButton::clicked, this, &MainWindow::showRemoteStatus);
 
     for (QLabel *l : {ui->remoteStatusLabel, ui->label147, ui->label148}) {
@@ -135,6 +136,7 @@ bool MainWindow::startRemote(QString *error)
             return l;
         };
         cb.txNext = [this](const QString &f, const QString &a) { return remoteTxNext(f, a); };
+        cb.api = [this](const ApiRequest &r) { return apiRequest(r); };
         m_remote->setCallbacks(cb);
         connect(m_remote, &RemoteServer::activity, this, [this](const QString &line) {
             m_remoteLog << line;
@@ -237,6 +239,7 @@ void MainWindow::showRemoteStatus()
     ui->remoteStatusLabel->setStyleSheet(QString("QLabel#remoteStatusLabel { color: %1; }").arg(colour));
     ui->label147->setText(info);
     ui->label148->setText(m_remoteLog.isEmpty() ? QString() : "Last remote activity (UTC):\n" + m_remoteLog.join("\n"));
+    showApiKeyState();
 }
 
 // Status box on the remote page (C#: RemoteStatus, with more detail)
@@ -266,8 +269,11 @@ QString MainWindow::remoteStatus()
 // C#: RemoteTxNextSlot - the next 2-minute slot on this frequency and antenna, with the default offset
 // and power. Transmits if TX is enabled (and the band isn't receive only), otherwise receives.
 // The schedule is disabled, as with "Disable sked".
-QString MainWindow::remoteTxNext(const QString &freqMHz, const QString &antenna)
+QString MainWindow::remoteTxNext(const QString &freqMHz, const QString &antenna, const NextSlotOptions &opt,
+                                 bool *armed)
 {
+    if (armed)
+        *armed = false;
     bool ok = false;
     const double f = freqMHz.toDouble(&ok);
     if (!ok || f <= 0.0)
@@ -293,7 +299,7 @@ QString MainWindow::remoteTxNext(const QString &freqMHz, const QString &antenna)
     if (ui->CalltextBox->text().trimmed().isEmpty())
         return "No callsign set - nothing changed";
 
-    bool txOn = ui->enableTXcheckBox->isChecked();
+    bool txOn = ui->enableTXcheckBox->isChecked() && opt.tx.value_or(true);
     const bool rxOnly = TxPlan::isReceiveOnly(f);
     if (txOn && rxOnly)
         txOn = false;   // 22 m / 8 m: listen only
@@ -313,10 +319,17 @@ QString MainWindow::remoteTxNext(const QString &freqMHz, const QString &antenna)
     const int p = ui->defaultpwrcomboBox->currentText().trimmed().toInt(&pOk);
     if (pOk)
         s.powerdBm = p;
+    if (opt.offset)
+        s.offset = qBound(0, *opt.offset, 200);
+    if (opt.dBm && !dBmToWatts(*opt.dBm).isEmpty())
+        s.powerdBm = *opt.dBm;
+    s.powerW = dBmToWatts(s.powerdBm).toDouble();
     s.antenna = ant->name;
     s.active = txOn;
     s.slotNo = 1;
     s.msgType = ui->Type2checkBox->isChecked() ? 3 : 1;   // C#: msgType = Type2checkBox.Checked ? 3 : 1
+    if (opt.msgType)   // one transmission: type 3 carries the full call and 6-character locator
+        s.msgType = (*opt.msgType >= 2 && ui->Type2checkBox->isChecked()) ? 3 : 1;
 
     const QDateTime now = QDateTime::currentDateTimeUtc();
     QDateTime cycle = TxPlan::nextCycleStart(now);
@@ -344,5 +357,7 @@ QString MainWindow::remoteTxNext(const QString &freqMHz, const QString &antenna)
         m_remoteTxStatus += " - rigctld is off: the rig must already be on this frequency";
     txStatus("Remote: " + m_remoteTxStatus);
     showTxState(now);
+    if (armed)
+        *armed = true;
     return m_remoteTxStatus;
 }

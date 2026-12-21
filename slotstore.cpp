@@ -316,6 +316,75 @@ std::optional<SlotRecord> SlotStore::find(const QDate &date, const QTime &time)
     return std::nullopt;
 }
 
+namespace {
+// date/time range for the slots table: from (inclusive) to (exclusive)
+const char *kRangeWhere = "(`date` > ? OR (`date` = ? AND `time` >= ?)) AND (`date` < ? OR (`date` = ? AND `time` < ?))";
+
+QVariantList rangeBinds(const QDate &fd, const QTime &ft, const QDate &td, const QTime &tt)
+{
+    const QString f = fd.toString("yyyy-MM-dd"), t = td.toString("yyyy-MM-dd");
+    return {f, f, ft.toString("HH:mm:ss"), t, t, tt.toString("HH:mm:ss")};
+}
+} // namespace
+
+std::optional<QVector<SlotRecord>> SlotStore::loadRange(const QDate &fromDate, const QTime &fromTime,
+                                                        const QDate &toDate, const QTime &toTime, int maxRows)
+{
+    const bool sw2 = hasSwitch2Columns();
+    QSqlDatabase d = db(m_slotDb);
+    QSqlQuery q(d);
+    q.prepare(QString("SELECT %1%2 FROM slots WHERE %3 ORDER BY `date`, `time` LIMIT %4")
+                  .arg(kSlotColumns, sw2 ? ",`switch2`,`switchport2`" : "", kRangeWhere)
+                  .arg(qMax(1, maxRows)));
+    for (const QVariant &b : rangeBinds(fromDate, fromTime, toDate, toTime))
+        q.addBindValue(b);
+    if (!q.exec()) {
+        setError(q.lastError().text());
+        return std::nullopt;
+    }
+    QVector<SlotRecord> out;
+    while (q.next())
+        out << readSlot(q, sw2);
+    m_lastError.clear();
+    return out;
+}
+
+bool SlotStore::deleteRange(const QDate &fromDate, const QTime &fromTime, const QDate &toDate, const QTime &toTime,
+                            int *deleted)
+{
+    QSqlDatabase d = db(m_slotDb);
+    QSqlQuery q(d);
+    q.prepare(QString("DELETE FROM slots WHERE %1").arg(kRangeWhere));
+    for (const QVariant &b : rangeBinds(fromDate, fromTime, toDate, toTime))
+        q.addBindValue(b);
+    if (!q.exec()) {
+        setError(q.lastError().text());
+        return false;
+    }
+    if (deleted)
+        *deleted = q.numRowsAffected();
+    return true;
+}
+
+bool SlotStore::deleteByParent(const QString &parent, int *deleted)
+{
+    if (parent.trimmed().isEmpty()) {
+        setError("No parent");
+        return false;
+    }
+    QSqlDatabase d = db(m_slotDb);
+    QSqlQuery q(d);
+    q.prepare("DELETE FROM slots WHERE `parent` = ?");
+    q.addBindValue(parent);
+    if (!q.exec()) {
+        setError(q.lastError().text());
+        return false;
+    }
+    if (deleted)
+        *deleted = q.numRowsAffected();
+    return true;
+}
+
 bool SlotStore::upsert(const SlotRecord &r)
 {
     return upsertMany({r});

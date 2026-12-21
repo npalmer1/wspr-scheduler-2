@@ -14,6 +14,7 @@
 #include "slotstore.h"
 #include "txplan.h"
 #include "remoteserver.h"
+#include "slotapi.h"
 #include "mysqlstarter.h"
 
 QT_BEGIN_NAMESPACE
@@ -397,12 +398,36 @@ private:
     bool startRemote(QString *error);      // (re)start the HTTPS server with m_remoteCfg
     void showRemoteStatus();
     QString remoteStatus();                // the status box on the remote page
-    QString remoteTxNext(const QString &freqMHz, const QString &antenna);   // C#: RemoteTxNextSlot
+    // C#: RemoteTxNextSlot. The options (JSON API) override the TX Configuration defaults; *ok = armed.
+    struct NextSlotOptions
+    {
+        std::optional<int> offset, dBm, msgType;
+        std::optional<bool> tx;
+    };
+    QString remoteTxNext(const QString &freqMHz, const QString &antenna, const NextSlotOptions &opt = {},
+                         bool *ok = nullptr);
     RemoteServer *m_remote = nullptr;
     RemoteConfig m_remoteCfg;
     QString m_remoteError;                 // why the server isn't running
     QStringList m_remoteLog;               // last few remote actions
     QString m_remoteTxStatus;              // C#: remoteTxStatus
+
+    // ---- JSON API for other programs (mainwindow_api.cpp, REMOTE_API.md) ----
+    ApiReply apiRequest(const ApiRequest &r);
+    ApiReply apiStatus();
+    ApiReply apiHardware();
+    ApiReply apiSlots(const ApiRequest &r);
+    ApiReply apiNextSlot(const ApiRequest &r);
+    ApiReply apiSelect(const ApiRequest &r, bool filter);
+    SlotApi::Station apiStation();
+    void apiSlotsChanged();                // grid and countdown re-read after an API write
+    void setupApiKeyUi();                  // "Third-party API" box on the Remote tab (made in code)
+    void apiNewKey();
+    void apiRemoveKey();
+    void showApiKeyState();
+    QLabel *m_apiStateLabel = nullptr;
+    QLineEdit *m_apiKeyBox = nullptr;
+    QPushButton *m_apiNewButton = nullptr, *m_apiRemoveButton = nullptr;
 public:
     RemoteServer *remoteServer() const { return m_remote; }   // tests
 private:

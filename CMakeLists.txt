@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(WsprSked VERSION 0.2.7 LANGUAGES CXX)   # version is sent to wsprnet.org as "WS-<version>"
+project(WsprSked VERSION 0.2.8 LANGUAGES CXX)   # version is sent to wsprnet.org as "WS-<version>"
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,6 +34,7 @@ add_library(slotcore STATIC
     suntimes.h suntimes.cpp
     ntpcheck.h ntpcheck.cpp
     remoteserver.h remoteserver.cpp
+    slotapi.h slotapi.cpp
     mysqlstarter.h mysqlstarter.cpp
     dbbackoff.h
 )
@@ -54,6 +55,7 @@ set(WSPRSKED_APP_SOURCES
     mainwindow_tests.cpp
     mainwindow_otherrig.cpp
     mainwindow_remote.cpp
+    mainwindow_api.cpp
     mainwindow_help.cpp
     rtfhtml.h rtfhtml.cpp
     mainwindow.h
@@ -187,6 +189,8 @@ if(WSPRSKED_TESTS)
     target_link_libraries(mysqlstarter_test PRIVATE slotcore)
     add_executable(remote_test tests/remote_test.cpp)   # HTTPS remote page; needs openssl to make the certificate
     target_link_libraries(remote_test PRIVATE slotcore)
+    add_executable(api_test tests/api_test.cpp)   # JSON API slot checks and store ranges; scratch MySQL optional
+    target_link_libraries(api_test PRIVATE slotcore)
     add_executable(txplan_test tests/txplan_test.cpp)   # fake Arduino board, no hardware
     target_link_libraries(txplan_test PRIVATE slotcore)
     add_executable(wsprsyms tools/wsprsyms.cpp)          # message -> 162 symbols (compare with WSJT-X wsprcode)
@@ -201,6 +205,9 @@ if(WSPRSKED_TESTS)
     add_executable(mainwindow_uitest tests/mainwindow_uitest.cpp ${WSPRSKED_APP_SOURCES})   # scratch MySQL; offscreen
     target_link_libraries(mainwindow_uitest PRIVATE slotcore Qt6::Widgets Qt6::Multimedia)
     target_compile_definitions(mainwindow_uitest PRIVATE WSPRSKED_VERSION="${PROJECT_VERSION}")
+    add_executable(api_uitest tests/api_uitest.cpp ${WSPRSKED_APP_SOURCES})   # JSON API through the window; scratch MySQL; offscreen
+    target_link_libraries(api_uitest PRIVATE slotcore Qt6::Widgets Qt6::Multimedia)
+    target_compile_definitions(api_uitest PRIVATE WSPRSKED_VERSION="${PROJECT_VERSION}")
     add_executable(rxstore_test tests/rxstore_test.cpp)  # scratch MySQL, see tests/rx_fixture.sql
     target_link_libraries(rxstore_test PRIVATE slotcore)
     add_executable(wsprwav tools/wsprwav.cpp)            # WSPR signal to WAV, for checking with wsprd

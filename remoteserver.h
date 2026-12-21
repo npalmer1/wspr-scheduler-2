@@ -5,14 +5,19 @@
 //
 // Login needs the username, password and passcode. Only salted PBKDF2 hashes of the password and
 // passcode are kept. A self-signed certificate is made the first time (the browser warns about it once).
+//
+// The same server answers a JSON API for other programs under /api/v1/ (see REMOTE_API.md). It needs an
+// API key, sent as "Authorization: Bearer <key>" or "X-API-Key: <key>"; only a salted hash of it is kept.
 #include <QByteArray>
 #include <QDateTime>
 #include <QHash>
+#include <QJsonValue>
 #include <QObject>
 #include <QPointer>
 #include <QSslConfiguration>
 #include <QString>
 #include <QStringList>
+#include <QUrlQuery>
 #include <functional>
 
 class QSslServer;
@@ -27,7 +32,9 @@ struct RemoteConfig
     QByteArray passwordSalt, passwordHash;   // hex
     QByteArray passcodeSalt, passcodeHash;   // hex
     QString pfxPassword;           // protects the generated certificate file
+    QByteArray apiKeySalt, apiKeyHash;       // hex; empty = no API key, so the JSON API is off
     bool hasSecrets() const { return !passwordHash.isEmpty() && !passcodeHash.isEmpty(); }
+    bool hasApiKey() const { return !apiKeyHash.isEmpty(); }
 };
 
 namespace Remote {
@@ -36,11 +43,33 @@ bool loadConfig(const QString &dir, RemoteConfig *cfg);    // false if there is 
 bool saveConfig(const QString &dir, const RemoteConfig &cfg, QString *error);
 void setSecret(QByteArray *salt, QByteArray *hash, const QString &secret);
 bool checkSecret(const QByteArray &salt, const QByteArray &hash, const QString &secret);
+// API keys are 256-bit random, so one salted SHA-256 is enough (checked on every API request)
+QString newApiKey();                                        // 64 hex characters
+void setApiKey(QByteArray *salt, QByteArray *hash, const QString &key);
+bool checkApiKey(const QByteArray &salt, const QByteArray &hash, const QString &key);
 // remote.pfx in dir, made with openssl (or PowerShell on Windows) if it isn't there
 bool loadOrCreateCertificate(const QString &dir, RemoteConfig *cfg, QSslConfiguration *ssl, QString *error);
 QStringList localUrls(int port);                           // https://<each LAN address>:<port>
 QString htmlEscape(const QString &s);
 }
+
+// One JSON API request, already authenticated
+struct ApiRequest
+{
+    QString method;               // GET, PUT, POST, DELETE
+    QString path;                 // after /api/v1, e.g. "/slots/2026-12-21T11:38"
+    QUrlQuery query;
+    QJsonValue body{QJsonValue::Undefined};   // parsed JSON body (Undefined if there was none)
+    QString address;              // caller's IP address
+    bool controlAllowed = false;  // "Allow remote TX/RX control" ticked
+};
+
+struct ApiReply
+{
+    int code = 200;
+    QJsonValue body;              // object or array
+    QString log;                  // shown in the remote activity list if not empty
+};
 
 struct RemoteCallbacks
 {
@@ -51,6 +80,7 @@ struct RemoteCallbacks
     std::function<QStringList()> frequencies;  // "14.0956"
     std::function<QStringList()> antennas;     // "1: Windom"
     std::function<QString(const QString &freqMHz, const QString &antenna)> txNext;   // "Go next slot"
+    std::function<ApiReply(const ApiRequest &)> api;                                  // /api/v1/...
 };
 
 class RemoteServer : public QObject
@@ -69,6 +99,7 @@ public:
 
     void setCallbacks(const RemoteCallbacks &cb) { m_cb = cb; }
     bool start(const RemoteConfig &cfg, const QSslConfiguration &ssl, QString *error);
+    void updateConfig(const RemoteConfig &cfg) { m_cfg = cfg; }   // e.g. a new API key, without logging anyone out
     void stop();
     bool isListening() const;
     int port() const;
@@ -95,14 +126,20 @@ private:
     struct Request
     {
         QString method, path;
+        QUrlQuery query;
         QHash<QString, QString> headers;   // lower-case names
         QHash<QString, QString> form;
+        QByteArray body;                   // raw body (the API's JSON)
     };
 
     void acceptConnections();
     void readRequest(QTcpSocket *s);
     void handle(QTcpSocket *s, const Request &r);
     void doAction(Session &ses, const QString &address, const Request &r);
+    void handleApi(QTcpSocket *s, const Request &r, const QString &address);
+    void sendJson(QTcpSocket *s, int code, const QJsonValue &body, const QList<QByteArray> &extraHeaders = {});
+    bool lockedOut(const QString &address, QDateTime *until);
+    void recordFailure(const QString &address, const QString &what);
     QString sessionToken(const Request &r) const;
     void send(QTcpSocket *s, int code, const QByteArray &body, const QList<QByteArray> &extraHeaders = {});
     void redirectHome(QTcpSocket *s, const QList<QByteArray> &extraHeaders = {});

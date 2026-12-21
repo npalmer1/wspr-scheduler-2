@@ -5,6 +5,8 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QMutex>
 #include <QRegularExpression>
 #include <QSslKey>
@@ -66,6 +68,18 @@ static Reply request(const QString &method, const QString &path, const QString &
     r.body = QString::fromUtf8(all.mid(end + 4));
     r.code = r.headers.section(' ', 1, 1).toInt();
     return r;
+}
+
+// JSON API request with an optional key header ("Authorization: Bearer ..." or "X-API-Key: ...")
+static Reply api(const QString &method, const QString &path, const QByteArray &keyHeader, const QByteArray &json = {})
+{
+    QByteArray req = method.toLatin1() + ' ' + path.toLatin1() + " HTTP/1.1\r\nHost: test\r\n";
+    if (!keyHeader.isEmpty())
+        req += keyHeader + "\r\n";
+    if (!json.isEmpty())
+        req += "Content-Type: application/json\r\nContent-Length: " + QByteArray::number(json.size()) + "\r\n";
+    req += "\r\n" + json;
+    return request(QString(), QString(), QString(), QByteArray(), req);
 }
 
 static QString csrfOf(const QString &body)
@@ -139,6 +153,17 @@ int main(int argc, char **argv)
     cb.frequencies = [] { return QStringList{"7.0386", "14.0956"}; };
     cb.antennas = [] { return QStringList{"1: Windom", "2: Vertical & <loop>"}; };
     cb.txNext = [&](const QString &f, const QString &a) { QMutexLocker k(&st.lock); st.calls << "go " + f + " " + a; return "TX armed for " + f; };
+    ApiRequest lastApi;
+    cb.api = [&](const ApiRequest &a) {
+        QMutexLocker k(&st.lock);
+        lastApi = a;
+        st.calls << "api " + a.method + " " + a.path;
+        if (a.path == "/slots" && a.method == "POST")
+            return ApiReply{201, QJsonObject{{"created", 1}}, "slot saved"};
+        if (a.path == "/list")
+            return ApiReply{200, QJsonArray{1, 2}, QString()};
+        return ApiReply{200, QJsonObject{{"ok", true}, {"path", a.path}}, QString()};
+    };
     server->setCallbacks(cb);
     server->setFailureDelayMs(50);
     thread.start();
@@ -227,11 +252,69 @@ int main(int argc, char **argv)
     CHECK(request("GET", "/", c3).body.contains("name=\"passcode\""));
     CHECK(request("POST", "/do", c3, "a=txon&csrf=" + csrf3.toLatin1()).code == 403);
 
+    // ---- JSON API ----
+    CHECK(!cfg.hasApiKey());
+    r = api("GET", "/api/v1/status", "Authorization: Bearer 1234");
+    CHECK(r.code == 403 && r.body.contains("API is off") && r.headers.contains("application/json"));
+    const QString key = Remote::newApiKey();
+    CHECK(key.size() == 64 && Remote::newApiKey() != key);
+    Remote::setApiKey(&cfg.apiKeySalt, &cfg.apiKeyHash, key);
+    CHECK(cfg.hasApiKey() && !cfg.apiKeyHash.contains(key.toLatin1()));
+    CHECK(Remote::checkApiKey(cfg.apiKeySalt, cfg.apiKeyHash, key) && Remote::checkApiKey(cfg.apiKeySalt, cfg.apiKeyHash, " " + key + " "));
+    CHECK(!Remote::checkApiKey(cfg.apiKeySalt, cfg.apiKeyHash, key.left(63)) && !Remote::checkApiKey(cfg.apiKeySalt, cfg.apiKeyHash, ""));
+    CHECK(!Remote::checkApiKey(QByteArray(), QByteArray(), key));
+    CHECK(Remote::saveConfig(dir.path(), cfg, &err) && Remote::loadConfig(dir.path(), &reloaded) && reloaded.apiKeyHash == cfg.apiKeyHash
+          && reloaded.apiKeySalt == cfg.apiKeySalt);
+    QMetaObject::invokeMethod(server, [&] { server->updateConfig(cfg); }, Qt::BlockingQueuedConnection);
+    const QByteArray bearer = "Authorization: Bearer " + key.toLatin1();
+
+    r = api("GET", "/api/v1/status", QByteArray());
+    CHECK(r.code == 401 && r.headers.contains("WWW-Authenticate: Bearer") && r.body.contains("API key needed"));
+    r = api("GET", "/api/v1/status", "Authorization: Bearer " + Remote::newApiKey().toLatin1());
+    CHECK(r.code == 401 && r.body.contains("not correct"));
+    CHECK(api("GET", "/api/v1/status", "X-API-Key: nope").code == 401);
+    CHECK(!st.calls.join(",").contains("api"));
+    r = api("GET", "/api/v1/status", bearer);
+    CHECK(r.code == 200 && r.headers.contains("Content-Type: application/json") && r.body.contains("\"ok\": true"));
+    CHECK(r.body.contains("\"path\": \"/status\""));
+    r = api("GET", "/api/v1/slots/2026-12-21T11%3A38/?from=2026-12-21&to=2026-12-22T00%3A00", "X-API-Key: " + key.toLatin1());
+    CHECK(r.code == 200);
+    {
+        QMutexLocker k(&st.lock);
+        CHECK(lastApi.method == "GET" && lastApi.path == "/slots/2026-12-21T11:38" && lastApi.body.isUndefined());
+        CHECK(lastApi.query.queryItemValue("to", QUrl::FullyDecoded) == "2026-12-22T00:00" && lastApi.address == "127.0.0.1");
+        CHECK(lastApi.controlAllowed);
+    }
+    r = api("POST", "/api/v1/slots", bearer, R"({"time":"2026-12-21T11:38","freq":14.0956,"note":"caf\u00e9"})");
+    CHECK(r.code == 201 && r.body.contains("\"created\": 1"));
+    {
+        QMutexLocker k(&st.lock);
+        CHECK(lastApi.method == "POST" && lastApi.body.toObject().value("freq").toDouble() == 14.0956);
+        CHECK(lastApi.body.toObject().value("note").toString() == QString::fromUtf8("caf\xc3\xa9"));
+    }
+    CHECK(api("GET", "/api/v1/list", bearer).body.trimmed().startsWith('['));
+    r = api("PUT", "/api/v1/tx", bearer, "{\"enabled\": tru");
+    CHECK(r.code == 400 && r.body.contains("not valid JSON"));
+    CHECK(api("GET", "/api/v1", bearer).code == 200);
+    {
+        QMutexLocker k(&st.lock);
+        CHECK(lastApi.path.isEmpty());
+    }
+    CHECK(api("GET", "/api/v2/status", bearer).code == 404);
+    CHECK(api("GET", "/apix", bearer).code == 404);   // not the API, not a page
+    {
+        QMutexLocker k(&actLock);
+        CHECK(activity.filter("API: slot saved").size() == 1 && activity.filter("API key not correct").size() == 2);
+        CHECK(activity.filter("API: ").size() == 1);   // reads aren't logged
+    }
+
     // ---- lock-out after 5 failures from one address, even with the right details ----
     for (int i = 0; i < RemoteServer::kMaxFailures; ++i)
         request("POST", "/login", QString(), "user=g4gci&password=guess&passcode=1");
     r = request("POST", "/login", QString(), "user=g4gci&password=s3cret+pass&passcode=4711");
     CHECK(r.code == 429 && r.body.contains("try again after") && r.cookie() == "-");
+    r = api("GET", "/api/v1/status", bearer);   // the API is locked out too
+    CHECK(r.code == 429 && r.body.contains("try again after"));
     {
         QMutexLocker k(&actLock);
         CHECK(activity.filter("locked out").size() == 1 && activity.filter("logged in").size() == 2);

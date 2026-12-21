@@ -5,6 +5,9 @@
 #include <QDir>
 #include <QFile>
 #include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkInterface>
 #include <QPasswordDigestor>
 #include <QProcess>
@@ -108,13 +111,19 @@ QString statusText(int code)
 {
     switch (code) {
     case 200: return "OK";
+    case 201: return "Created";
     case 303: return "See Other";
     case 400: return "Bad Request";
+    case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
+    case 409: return "Conflict";
     case 413: return "Payload Too Large";
     case 429: return "Too Many Requests";
+    case 500: return "Internal Server Error";
+    case 501: return "Not Implemented";
+    case 503: return "Service Unavailable";
     default: return "Error";
     }
 }
@@ -178,6 +187,8 @@ bool loadConfig(const QString &dir, RemoteConfig *cfg)
     cfg->passcodeSalt = s.value("passcodeSalt").toByteArray();
     cfg->passcodeHash = s.value("passcodeHash").toByteArray();
     cfg->pfxPassword = s.value("pfxPassword").toString();
+    cfg->apiKeySalt = s.value("apiKeySalt").toByteArray();
+    cfg->apiKeyHash = s.value("apiKeyHash").toByteArray();
     return true;
 }
 
@@ -197,6 +208,8 @@ bool saveConfig(const QString &dir, const RemoteConfig &cfg, QString *error)
     s.setValue("passcodeSalt", cfg.passcodeSalt);
     s.setValue("passcodeHash", cfg.passcodeHash);
     s.setValue("pfxPassword", cfg.pfxPassword);
+    s.setValue("apiKeySalt", cfg.apiKeySalt);
+    s.setValue("apiKeyHash", cfg.apiKeyHash);
     s.sync();
     if (s.status() != QSettings::NoError) {
         *error = "can't write " + QDir::toNativeSeparators(s.fileName());
@@ -217,6 +230,26 @@ bool checkSecret(const QByteArray &salt, const QByteArray &hash, const QString &
     const QByteArray h = QPasswordDigestor::deriveKeyPbkdf2(QCryptographicHash::Sha256, secret.toUtf8(),
                                                             QByteArray::fromHex(salt), kPbkdf2Rounds, 32).toHex();
     return !hash.isEmpty() && sameBytes(h, hash);
+}
+
+QString newApiKey()
+{
+    return QString::fromLatin1(randomHex(32));
+}
+
+void setApiKey(QByteArray *salt, QByteArray *hash, const QString &key)
+{
+    *salt = randomHex(16);
+    *hash = QCryptographicHash::hash(QByteArray::fromHex(*salt) + key.trimmed().toUtf8(), QCryptographicHash::Sha256).toHex();
+}
+
+bool checkApiKey(const QByteArray &salt, const QByteArray &hash, const QString &key)
+{
+    if (hash.isEmpty() || key.trimmed().isEmpty())
+        return false;
+    const QByteArray h =
+        QCryptographicHash::hash(QByteArray::fromHex(salt) + key.trimmed().toUtf8(), QCryptographicHash::Sha256).toHex();
+    return sameBytes(h, hash);
 }
 
 bool loadOrCreateCertificate(const QString &dir, RemoteConfig *cfg, QSslConfiguration *ssl, QString *error)
@@ -389,7 +422,9 @@ void RemoteServer::readRequest(QTcpSocket *s)
         return;
     }
     r.method = QString::fromLatin1(first[0]);
-    r.path = QUrl(QString::fromLatin1(first[1])).path();
+    const QUrl url(QString::fromLatin1(first[1]));
+    r.path = url.path();
+    r.query = QUrlQuery(url);
     for (int i = 1; i < lines.size(); ++i) {
         const int c = lines[i].indexOf(':');
         if (c > 0)
@@ -404,7 +439,9 @@ void RemoteServer::readRequest(QTcpSocket *s)
     }
     if (it->size() < end + 4 + len)
         return;   // wait for the rest of the form
-    if (len > 0) {
+    if (len > 0 && r.path.startsWith("/api/")) {
+        r.body = it->mid(end + 4, len);   // JSON, read by handleApi
+    } else if (len > 0) {
         QByteArray body = it->mid(end + 4, len);
         body.replace('+', ' ');
         const QUrlQuery q(QString::fromUtf8(body));
@@ -420,7 +457,9 @@ void RemoteServer::send(QTcpSocket *s, int code, const QByteArray &body, const Q
 {
     QByteArray h = "HTTP/1.1 " + QByteArray::number(code) + ' ' + statusText(code).toLatin1() + "\r\n";
     const bool html = body.startsWith("<!doctype");
-    h += html ? "Content-Type: text/html; charset=utf-8\r\n" : "Content-Type: text/plain; charset=utf-8\r\n";
+    const bool json = body.startsWith('{') || body.startsWith('[');
+    h += html ? "Content-Type: text/html; charset=utf-8\r\n"
+              : json ? "Content-Type: application/json; charset=utf-8\r\n" : "Content-Type: text/plain; charset=utf-8\r\n";
     h += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
     h += "Cache-Control: no-store\r\n"
          "X-Frame-Options: DENY\r\n"
@@ -434,6 +473,16 @@ void RemoteServer::send(QTcpSocket *s, int code, const QByteArray &body, const Q
     s->write(h + body);
     s->setProperty("answered", true);
     s->disconnectFromHost();   // after the write has gone
+}
+
+void RemoteServer::sendJson(QTcpSocket *s, int code, const QJsonValue &body, const QList<QByteArray> &extraHeaders)
+{
+    QByteArray b;
+    if (body.isArray())
+        b = QJsonDocument(body.toArray()).toJson(QJsonDocument::Indented);
+    else
+        b = QJsonDocument(body.isObject() ? body.toObject() : QJsonObject{{"result", body}}).toJson(QJsonDocument::Indented);
+    send(s, code, b, extraHeaders);
 }
 
 void RemoteServer::redirectHome(QTcpSocket *s, const QList<QByteArray> &extraHeaders)
@@ -472,6 +521,11 @@ void RemoteServer::handle(QTcpSocket *s, const Request &r)
     auto ses = m_sessions.find(token);
     const bool loggedIn = !token.isEmpty() && ses != m_sessions.end();
 
+    if (r.path == "/api" || r.path.startsWith("/api/")) {
+        handleApi(s, r, address);
+        return;
+    }
+
     if (r.path == "/" && r.method == "GET") {
         if (!loggedIn) {
             send(s, 200, loginPage(QString()));
@@ -484,11 +538,11 @@ void RemoteServer::handle(QTcpSocket *s, const Request &r)
     }
 
     if (r.path == "/login" && r.method == "POST") {
-        Failures &f = m_failures[address];
         const QDateTime now = QDateTime::currentDateTimeUtc();
-        if (f.lockedUntil.isValid() && f.lockedUntil > now) {
+        QDateTime until;
+        if (lockedOut(address, &until)) {
             send(s, 429, loginPage(QString("Too many failed log-ins from %1 - try again after %2 UTC")
-                                       .arg(address, f.lockedUntil.toString("HH:mm"))));
+                                       .arg(address, until.toString("HH:mm"))));
             return;
         }
         // all three checked every time, so the time taken says nothing about which was wrong
@@ -498,13 +552,9 @@ void RemoteServer::handle(QTcpSocket *s, const Request &r)
         const bool codeOk = Remote::checkSecret(m_cfg.passcodeSalt, m_cfg.passcodeHash, r.form.value("passcode"));
         if (!(userOk && passOk && codeOk)) {
             QString msg = "Username, password or passcode not correct";
-            if (++f.count >= kMaxFailures) {
-                f.lockedUntil = now.addSecs(kLockoutSecs);
-                msg = QString("Too many failed log-ins - locked out until %1 UTC").arg(f.lockedUntil.toString("HH:mm"));
-                log(address, QString("locked out after %1 failed log-ins").arg(f.count));
-            } else {
-                log(address, "log-in failed");
-            }
+            recordFailure(address, "log-in failed");
+            if (lockedOut(address, &until))
+                msg = QString("Too many failed log-ins - locked out until %1 UTC").arg(until.toString("HH:mm"));
             const QByteArray body = loginPage(msg);
             QPointer<QTcpSocket> p(s);
             QTimer::singleShot(m_failDelayMs, this, [this, p, body] {
@@ -558,6 +608,88 @@ void RemoteServer::handle(QTcpSocket *s, const Request &r)
         send(s, 405, "Method not allowed");
     else
         send(s, 404, "Not found");
+}
+
+bool RemoteServer::lockedOut(const QString &address, QDateTime *until)
+{
+    const auto it = m_failures.constFind(address);
+    if (it == m_failures.constEnd() || !it->lockedUntil.isValid() || it->lockedUntil <= QDateTime::currentDateTimeUtc())
+        return false;
+    *until = it->lockedUntil;
+    return true;
+}
+
+// a wrong log-in or API key; kMaxFailures from one address locks it out of both
+void RemoteServer::recordFailure(const QString &address, const QString &what)
+{
+    Failures &f = m_failures[address];
+    if (++f.count >= kMaxFailures) {
+        f.lockedUntil = QDateTime::currentDateTimeUtc().addSecs(kLockoutSecs);
+        log(address, QString("locked out after %1 failed log-ins").arg(f.count));
+    } else {
+        log(address, what);
+    }
+}
+
+// JSON API (REMOTE_API.md): the key is checked here, the request is answered by the api callback
+void RemoteServer::handleApi(QTcpSocket *s, const Request &r, const QString &address)
+{
+    auto error = [](const QString &e) { return QJsonObject{{"error", e}}; };
+    if (r.path != "/api/v1" && !r.path.startsWith("/api/v1/")) {
+        sendJson(s, 404, error("Unknown API version - use /api/v1/"));
+        return;
+    }
+    if (!m_cfg.hasApiKey()) {
+        sendJson(s, 403, error("The API is off - make an API key on the Remote tab"));
+        return;
+    }
+    QDateTime until;
+    if (lockedOut(address, &until)) {
+        sendJson(s, 429, error(QString("Too many failed log-ins from %1 - try again after %2 UTC")
+                                   .arg(address, until.toString("HH:mm"))));
+        return;
+    }
+    QString key = r.headers.value("x-api-key");
+    const QString auth = r.headers.value("authorization");
+    if (key.isEmpty() && auth.startsWith("Bearer ", Qt::CaseInsensitive))
+        key = auth.mid(7).trimmed();
+    if (!Remote::checkApiKey(m_cfg.apiKeySalt, m_cfg.apiKeyHash, key)) {
+        recordFailure(address, key.isEmpty() ? "API request without a key" : "API key not correct");
+        const QJsonObject body = error(key.isEmpty() ? "API key needed (Authorization: Bearer <key>)" : "API key not correct");
+        QPointer<QTcpSocket> p(s);
+        QTimer::singleShot(key.isEmpty() ? 0 : m_failDelayMs, this, [this, p, body] {
+            if (p)
+                sendJson(p, 401, body, {"WWW-Authenticate: Bearer"});
+        });
+        return;
+    }
+    m_failures.remove(address);
+
+    ApiRequest a;
+    a.method = r.method;
+    a.path = r.path.mid(7);   // after "/api/v1"
+    if (a.path.endsWith('/'))
+        a.path.chop(1);
+    a.query = r.query;
+    a.address = address;
+    a.controlAllowed = m_cfg.allowTxRx;
+    if (!r.body.trimmed().isEmpty()) {
+        QJsonParseError pe;
+        const QJsonDocument d = QJsonDocument::fromJson(r.body, &pe);
+        if (pe.error != QJsonParseError::NoError) {
+            sendJson(s, 400, error("Body is not valid JSON: " + pe.errorString()));
+            return;
+        }
+        a.body = d.isObject() ? QJsonValue(d.object()) : QJsonValue(d.array());
+    }
+    if (!m_cb.api) {
+        sendJson(s, 501, error("Not available"));
+        return;
+    }
+    const ApiReply reply = m_cb.api(a);
+    if (!reply.log.isEmpty())
+        log(address, "API: " + reply.log);
+    sendJson(s, reply.code, reply.body);
 }
 
 void RemoteServer::doAction(Session &ses, const QString &address, const Request &r)
